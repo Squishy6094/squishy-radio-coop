@@ -1,5 +1,6 @@
 -- name: Squishy Radio
 -- description: A Music Player built into CoopDX
+-- category: audio
 
 --- @class MusicPlayerData
 --- @field public name string Song Name
@@ -25,6 +26,10 @@ function string_split(string, splitAt)
         table.insert(result, match)
     end
     return result
+end
+
+function string_startswith(s, prefix)
+    return string.sub(s, 1, #prefix) == prefix
 end
 
 function string_endswith(s, suffix)
@@ -118,42 +123,84 @@ function get_music_data_from_stream(stream)
     end
 end
 
-local function load_music_storage(modFs, loadPlaylists)
-    if type(modFs) == "string" then
-        local modFsGet = mod_fs_get(modFs)
+local modFs = mod_fs_get() or mod_fs_create() ---@type ModFs
+local function load_music_storage(modFsLoad, loadPlaylists)
+    if type(modFsLoad) == "string" then
+        local modFsGet = mod_fs_get(modFsLoad)
         if modFsGet then
-            modFs = modFsGet
+            modFsLoad = modFsGet
         else
-            log_to_console("[Squishy Radio] ModFs Folder '"..modFs.."' Not Found!", CONSOLE_MESSAGE_WARNING)
+            log_to_console("[Squishy Radio] ModFs Folder '"..modFsLoad.."' Not Found!", CONSOLE_MESSAGE_WARNING)
             return false
         end
     end
-    if not modFs then
+    if not modFsLoad then
         log_to_console("[Squishy Radio] ModFs Folder does not exist!", CONSOLE_MESSAGE_WARNING)
         return false
     end
     local audioFiles = 0
-    for i = 0, modFs.numFiles - 1 do
-        local fileName = modFs:get_filename(i)
-        local file = modFs:get_file(fileName)
+    for i = 0, modFsLoad.numFiles - 1 do
+        local fileName = modFsLoad:get_filename(i)
+        local file = modFsLoad:get_file(fileName)
 
+        -- Handle Streamed Audio
         if string_endswith(fileName, ".ogg") or string_endswith(fileName, ".mp3") then
             audioFiles = audioFiles + 1
-            local audio = audio_stream_load("modfs:/"..modFs.modPath.."/"..file.filepath)
+            local audio = audio_load("modfs:/"..modFsLoad.modPath.."/"..file.filepath)
             local fileBytes = file:read_bytes(file.size)
             if string_endswith(fileName, ".ogg") then
-                local titleStart, titleEnd = string.find(string.lower(fileBytes), "title=([%w%s_,-]+)")
-                local artistStart, artistEnd = string.find(string.lower(fileBytes), "artist=([%w%s_,-]+)")
+                local metadata = modFsLoad:get_file("metadata/"..string.gsub(fileName, ".ogg", "_metadata.txt")) or modFs:get_file("metadata/"..modFsLoad.modPath.."/"..string.gsub(fileName, ".ogg", "_metadata.txt"))
 
-                -- account for weird audacity splitter
-                if math.abs(artistEnd - titleStart) < 5 then
-                    artistEnd = artistEnd - 1
+                -- Write data to our fs because we can't write to others
+                if not metadata then
+                    metadata = modFs:create_file("metadata/"..modFsLoad.modPath.."/"..string.gsub(fileName, ".ogg", "_metadata.txt"), true)
+                    metadata:rewind()
+
+                    -- Get Metadata from File
+                    local titleStart, titleEnd = string.find(string.lower(fileBytes), "title=([%w%s_,-]+)")
+                    local artistStart, artistEnd = string.find(string.lower(fileBytes), "artist=([%w%s_,-]+)")
+                    -- account for weird audacity splitter
+                    if artistEnd and titleStart and math.abs(artistEnd - titleStart) < 5 then
+                        artistEnd = artistEnd - 1
+                    end
+
+                    metadata:write_line("name="..(titleStart and string.gsub(string.sub(fileBytes, titleStart + 6, titleEnd), "\n", "") or string.gsub(fileName, ".ogg", "")))
+                    metadata:write_line("artist="..(artistStart and string.gsub(string.sub(fileBytes, artistStart + 7, artistEnd), "\n", "") or "???"))
+                    metadata:write_line("loopA="..0)
+                    metadata:write_line("loopB="..math.floor(audio.length))
+
+                    modFs:save()
+                end
+                metadata:rewind()
+                local metaInfo = string_split(metadata:read_string(), "\n")
+                local name = "-"
+                local artist = "-"
+                local loopA = 0
+                local loopB = audio.length
+                for i = 1, #metaInfo do
+                    local metaLine = metaInfo[i]
+                    if string_startswith(metaLine, "name=") then
+                        name = string.gsub(metaLine, "name=", "")
+                    end
+                    if string_startswith(metaLine, "artist=") then
+                        artist = string.gsub(metaLine, "artist=", "")
+                    end
+                    if string_startswith(metaLine, "loopA=") then
+                        local str = string.gsub(metaLine, "loopA=", "")
+                        loopA = tonumber(str)
+                    end
+                    if string_startswith(metaLine, "loopB=") then
+                        local str = string.gsub(metaLine, "loopB=", "")
+                        loopB = tonumber(str)
+                    end
                 end
 
                 table.insert(musicTracks, {
-                    name = titleStart and string.gsub(string.sub(fileBytes, titleStart + 6, titleEnd), "\n", "") or string.gsub(fileName, ".ogg", ""),
-                    artist = artistStart and string.gsub(string.sub(fileBytes, artistStart + 7, artistEnd), "\n", "") or "???",
+                    name = name,
+                    artist = artist,
                     stream = audio,
+                    loopA = loopA,
+                    loopB = loopB,
                 })
             else
                 -- Lowkey idk how to read mp3 metadata ts too hard
@@ -166,15 +213,14 @@ local function load_music_storage(modFs, loadPlaylists)
         end
     end
     if audioFiles > 0 then
-        log_to_console("[Squishy Radio] ModFs Folder '"..modFs.modPath.."' Loaded with "..audioFiles.." tracks!", CONSOLE_MESSAGE_INFO)
+        log_to_console("[Squishy Radio] ModFs Folder '"..modFsLoad.modPath.."' Loaded with "..audioFiles.." tracks!", CONSOLE_MESSAGE_INFO)
         return true
     else
-        log_to_console("[Squishy Radio] ModFs Folder '"..modFs.modPath.."' does not have any audio!", CONSOLE_MESSAGE_WARNING)
+        log_to_console("[Squishy Radio] ModFs Folder '"..modFsLoad.modPath.."' does not have any audio!", CONSOLE_MESSAGE_WARNING)
         return false
     end
 end
 
-local modFs = mod_fs_get() or mod_fs_create() ---@type ModFs
 modFs:set_public(true)
 load_music_storage(modFs, true)
 local dirFile = modFs:get_file("directories.txt") or modFs:create_file("directories.txt", true)
@@ -217,7 +263,7 @@ for varName, seqId in pairs(_G) do
             seqPlaylist[seqId] = {
                 name = varName
             }
-            local playlistFile = modFs:get_file(varName.."_playlist.txt")
+            local playlistFile = modFs:get_file("playlists/"..varName.."_playlist.txt")
             if playlistFile and playlistFile.size > 0 then
                 local nameList = string_split(playlistFile:read_string(), "|")
                 for i = 1, #nameList do
@@ -264,7 +310,7 @@ local function update()
         local prevData = musicTracks[prevPlaylistPos]
 
         if prevData.stream then
-            audio_stream_stop(prevData.stream)
+            audio_stop(prevData.stream)
         end
             playMusicInternal = true
             set_background_music(SEQ_PLAYER_LEVEL, 0, 0)
@@ -297,13 +343,9 @@ local function update()
 
     if data.stream then
         -- Update Track Single Looping
-        audio_stream_set_looping(data.stream, looping)
-        if looping then
-            if data.loopA ~= nil and data.loopB ~= nil then
-                audio_stream_set_loop_points(data.stream, data.stream.frequency * data.loopA, data.stream.frequency * data.loopB)
-            end
-        else
-            audio_stream_set_loop_points(data.stream, 0, 0)
+        audio_set_looping(data.stream, true)
+        if data.loopA ~= nil and data.loopB ~= nil then
+            audio_set_loop_points(data.stream, data.stream.frequency * data.loopA, data.stream.frequency * data.loopB)
         end
 
         -- "Muffle" song when paused
@@ -317,33 +359,16 @@ local function update()
         --local fadeTimer = secondaryTargetFadeOut and (secondaryTargetFadeTarget - secondaryTargetFadeTimer) or secondaryTargetFadeTimer
         --local secondaryVolume = math.lerp(secondaryTargetVolume, 1, secondaryTargetFadeTarget ~= 0 and fadeTimer/secondaryTargetFadeTarget or 1)
         
-        audio_stream_set_volume(data.stream, overridePauseVolume * volume)
-        audio_stream_set_frequency(data.stream, overridePauseFrequency)
+        audio_set_volume(data.stream, overridePauseVolume * volume)
+        audio_set_frequency(data.stream, overridePauseFrequency)
 
-        if data.stream.loaded then
-            if initMusic then
-                playMusicInternal = true
-                audio_stream_play(data.stream, false, 0)
-                audio_stream_set_position(data.stream, streamPos)
-                audio_stream_set_volume(data.stream, 1)
-                playMusicInternal = false
-                initMusic = false
-            end
-
-            if streamPos ~= audio_stream_get_position(data.stream) then
-                streamPos = audio_stream_get_position(data.stream)
-                streamHangCounter = 0
-            else
-                if streamHangCounter > 5 or (data.length and streamPos >= data.length and not looping) then
-                    if not looping then
-                        currPlaylistPos = num_wrap(currPlaylistPos + 1, 1, #musicTracks)
-                    end
-                    streamPos = 0
-                    streamHangCounter = 0
-                else
-                    streamHangCounter = streamHangCounter + 1
-                end
-            end
+        if initMusic then
+            playMusicInternal = true
+            audio_play(data.stream, false, 0)
+            audio_set_position(data.stream, streamPos)
+            audio_set_volume(data.stream, 1)
+            playMusicInternal = false
+            initMusic = false
         end
     else
         if initMusic then
@@ -502,16 +527,20 @@ local function hud_render()
     end
 
     if currScroll == listMax then
-        listLength = listLength + 20
+        djui_hud_set_color(255, 255, 255, 255)
         if controller.buttonPressed & A_BUTTON ~= 0 then
             table.insert(seqPlaylist[currSeqId], musicTracks[1])
         end
+    else
+        djui_hud_set_color(255, 255, 255, 150)
     end
+    listLength = listLength + 20
+    djui_hud_print_text("+", 20, listLength, 0.5)
 
     if controller.buttonPressed & B_BUTTON ~= 0 then
         menuPage = 0
         for _, playlist in pairs(seqPlaylist) do
-            local playlistFile = modFs:get_file(playlist.name.."_playlist.txt") or modFs:create_file(playlist.name.."_playlist.txt", true)
+            local playlistFile = modFs:get_file("playlists/"..playlist.name.."_playlist.txt") or modFs:create_file("playlists/"..playlist.name.."_playlist.txt", true)
             playlistFile:erase(dirFile.size)
             playlistFile:set_text_mode(true) -- Set mode to text
             playlistFile:rewind() -- Reset offset to the beginning of the file
