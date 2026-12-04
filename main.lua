@@ -2,6 +2,11 @@
 -- description: A Music Player built into CoopDX
 -- category: audio
 
+if VERSION_NUMBER < 43 then
+    djui_popup_create("Radio needs v1.6 idit", 1)
+    return
+end
+
 --- @class MusicPlayerData
 --- @field public name string Song Name
 --- @field public artist string Song Artist
@@ -342,11 +347,18 @@ local function update()
     if not data then return end
 
     if data.stream then
-        -- Update Track Single Looping
-        audio_set_looping(data.stream, true)
-        if data.loopA ~= nil and data.loopB ~= nil then
+        if initMusic then
+            audio_play(data.stream)
+            audio_set_position(data.stream, streamPos)
+            audio_set_volume(data.stream, 1)
+            audio_set_frequency(data.stream, 1)
+            audio_set_looping(data.stream, true)
             audio_set_loop_points(data.stream, data.stream.frequency * data.loopA, data.stream.frequency * data.loopB)
+            djui_chat_message_create(tostring(data.stream.length))
+            initMusic = false
         end
+        
+        -- Update Track Single Looping
 
         -- "Muffle" song when paused
         overridePauseVolume = math.lerp(overridePauseVolume, is_game_paused() and 0.25 or 1, 0.2)
@@ -358,18 +370,9 @@ local function update()
 
         --local fadeTimer = secondaryTargetFadeOut and (secondaryTargetFadeTarget - secondaryTargetFadeTimer) or secondaryTargetFadeTimer
         --local secondaryVolume = math.lerp(secondaryTargetVolume, 1, secondaryTargetFadeTarget ~= 0 and fadeTimer/secondaryTargetFadeTarget or 1)
-        
+
         audio_set_volume(data.stream, overridePauseVolume * volume)
         audio_set_frequency(data.stream, overridePauseFrequency)
-
-        if initMusic then
-            playMusicInternal = true
-            audio_play(data.stream, false, 0)
-            audio_set_position(data.stream, streamPos)
-            audio_set_volume(data.stream, 1)
-            playMusicInternal = false
-            initMusic = false
-        end
     else
         if initMusic then
             playMusicInternal = true
@@ -465,6 +468,7 @@ hook_chat_command("radio", "- blah blahh", chat_command)
 -- Menu
 menuPage = 0
 currScroll = 1
+local menuSongSelected = false
 
 local currSeqId = SEQ_LEVEL_GRASS
 local function hud_render()
@@ -472,11 +476,9 @@ local function hud_render()
     local controller = gMarioStates[0].controller
     djui_hud_set_resolution(RESOLUTION_N64)
     if controller.buttonPressed & L_TRIG ~= 0 then
-        --player_popup("Previous Song")
         currSeqId = num_wrap(currSeqId - 1, 1, #seqPlaylist)
     end
     if controller.buttonPressed & R_TRIG ~= 0 then
-        --player_popup("Next Song")
         currSeqId = num_wrap(currSeqId + 1, 1, #seqPlaylist)
     end
 
@@ -501,21 +503,26 @@ local function hud_render()
     for i = 1, listMax - 1 do
         local currTrack = seqPlaylist[currSeqId][i]
         if currScroll == i then
-            if controller.buttonPressed & L_JPAD ~= 0 then
-                local currId = get_music_data_from_name(currTrack.name)
-                --player_popup("Previous Song")
-                seqPlaylist[currSeqId][i] = musicTracks[num_wrap(currId - 1, 1, #musicTracks)]
-            end
-            if controller.buttonPressed & R_JPAD ~= 0 then
-                local currId = get_music_data_from_name(currTrack.name)
-                --player_popup("Next Song")
-                seqPlaylist[currSeqId][i] = musicTracks[num_wrap(currId + 1, 1, #musicTracks)]
+            if menuSongSelected then
+                if controller.buttonPressed & L_JPAD ~= 0 then
+                    --player_popup("Previous Song")
+                    local prevId = num_wrap(get_music_data_from_name(currTrack.name) - 1, 1, #musicTracks)
+                    seqPlaylist[currSeqId][i] = musicTracks[prevId]
+                    currPlaylistPos = prevId
+                end
+                if controller.buttonPressed & R_JPAD ~= 0 then
+                    --player_popup("Next Song")
+                    local nextId = num_wrap(get_music_data_from_name(currTrack.name) + 1, 1, #musicTracks)
+                    seqPlaylist[currSeqId][i] = musicTracks[num_wrap(nextId, 1, #musicTracks)]
+                    currPlaylistPos = nextId
+                end
+            else
+                if controller.buttonPressed & X_BUTTON ~= 0 then
+                    table.remove(seqPlaylist[currSeqId], i)
+                end
             end
             if controller.buttonPressed & A_BUTTON ~= 0 then
-                currPlaylistPos = get_music_data_from_name(currTrack.name)
-            end
-            if controller.buttonPressed & X_BUTTON ~= 0 then
-                table.remove(seqPlaylist[currSeqId], i)
+                menuSongSelected = not menuSongSelected
             end
 
             djui_hud_set_color(255, 255, 255, 255)
